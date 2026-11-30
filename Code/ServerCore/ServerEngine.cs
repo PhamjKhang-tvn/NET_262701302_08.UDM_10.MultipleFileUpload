@@ -24,11 +24,13 @@ namespace Udm10.ServerCore
         public long Total { get; set; }
         public double BytesPerSecond { get; set; }
     }
-    // TV4: network/storage engine. All UI and logging observers are isolated from connections.
+    // TV4: original network/storage engine and shutdown/observer improvements.
+    // TV1: integration into the shared .NET 10 solution; lifecycle and worker cleanup.
     public sealed class ServerEngine
     {
         private readonly object gate=new object();
         private readonly object logGate=new object();
+        private readonly object lifecycleGate=new object();
         private readonly HashSet<string> names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string,Task> sessions=new Dictionary<string,Task>();
         private TcpListener listener;
@@ -37,18 +39,34 @@ namespace Udm10.ServerCore
         private FileStream folderLock;
         private StreamWriter logWriter;
         private Task acceptTask;
+        private Task stopTask;
+        private bool started;
+        private bool starting;
+        private volatile bool running;
+        private int activeCount;
         private ServerOptions options;
         private string incoming;
         public event Action<string> Log;
         public event Action<ServerEvent> Changed;
         public int BoundPort { get; private set; }
         public string LogPath { get; private set; }
-        public bool IsRunning { get { return shutdown!=null && !shutdown.IsCancellationRequested; } }
-        public int ActiveCount { get { lock(gate) return sessions.Count; } }
+        public bool IsRunning { get { return running; } }
+        public int ActiveCount { get { lock(gate) return activeCount; } }
 
         public void Start(ServerOptions config)
         {
-            if(shutdown!=null) throw new InvalidOperationException("This server instance was already started. Create a new instance to restart.");
+            lock(lifecycleGate)
+            {
+                if(starting) throw new InvalidOperationException("Server start is already in progress.");
+                starting=true;
+                try { StartCore(config); }
+                finally { starting=false; }
+            }
+        }
+        private void StartCore(ServerOptions config)
+        {
+            if(started) throw new InvalidOperationException("This server instance was already started. Create a new instance to restart.");
+            if(config==null) throw new ArgumentNullException(nameof(config));
             config.Validate();
             options=new ServerOptions { Address=config.Address,Port=config.Port,Folder=config.Folder,MaxSessions=config.MaxSessions,TimeoutSeconds=config.TimeoutSeconds,MaxFileBytes=config.MaxFileBytes };
             Directory.CreateDirectory(options.Folder);
@@ -83,12 +101,13 @@ namespace Udm10.ServerCore
                 shutdown=new CancellationTokenSource(); slots=new SemaphoreSlim(options.MaxSessions,options.MaxSessions);
                 WriteLog("SERVER_START "+options.Address+":"+BoundPort+" sessions="+options.MaxSessions+" maxBytes="+options.MaxFileBytes+" timeout="+options.TimeoutSeconds);
                 acceptTask=Task.Run(() => AcceptLoop(shutdown.Token));
+                started=true; running=true;
             }
             catch
             {
-                if(listener!=null) listener.Stop();
-                if(logWriter!=null) { logWriter.Dispose(); logWriter=null; }
-                if(folderLock!=null) { folderLock.Dispose(); folderLock=null; }
+                running=false;
+                try { if(listener!=null) listener.Stop(); }
+                finally { ReleaseResources(); }
                 throw;
             }
         }
@@ -99,11 +118,12 @@ namespace Udm10.ServerCore
                 TcpClient client;
                 try { client=await listener.AcceptTcpClientAsync().ConfigureAwait(false); }
                 catch(ObjectDisposedException) { break; }
+                catch(InvalidOperationException) when(token.IsCancellationRequested) { break; }
                 catch(SocketException ex)
                 {
                     if(token.IsCancellationRequested) break;
                     WriteLog("ACCEPT_ERROR "+ex.Message);
-                    // Error backoff on the worker thread (C# 5 cannot await in catch).
+                    // Error backoff on the worker thread.
                     Thread.Sleep(100);
                     continue;
                 }
@@ -120,9 +140,22 @@ namespace Udm10.ServerCore
                 string id=Guid.NewGuid().ToString("N");
                 lock(gate)
                 {
-                    // The same gate protects insertion and final removal from this dictionary.
-                    sessions[id]=Task.Run(() => HandleClient(id,client,token));
+                    // Track workers until socket disposal; count admission slots separately.
+                    activeCount++;
+                    sessions[id]=Task.Run(() => RunSession(id,client,token));
                 }
+            }
+        }
+        private async Task RunSession(string id,TcpClient client,CancellationToken token)
+        {
+            try { await HandleClient(id,client,token).ConfigureAwait(false); }
+            catch(Exception ex) { WriteLog("SESSION_ERROR id="+id+" detail="+ex.Message); }
+            finally
+            {
+                // Release admission before EOF, so a fast client queue can reconnect.
+                lock(gate) { activeCount--; slots.Release(); }
+                try { client.Dispose(); }
+                finally { lock(gate) sessions.Remove(id); }
             }
         }
         private async Task HandleClient(string id,TcpClient client,CancellationToken token)
@@ -133,7 +166,6 @@ namespace Udm10.ServerCore
             try { remote=Convert.ToString(client.Client.RemoteEndPoint); } catch { }
             WriteLog("CONNECT id="+id+" peer="+remote);
             Emit(id,remote,"","Connected",0,0,0,"");
-            using(client)
             using(token.Register(client.Close))
             {
                 Message pendingError=null;
@@ -170,6 +202,7 @@ namespace Udm10.ServerCore
                     {
                         WriteLog("UPLOAD_START id="+id+" name="+name+" bytes="+expected);
                         await Wire.WriteMessage(client,new Message { Type="READY",Id=id,Name=name },options.TimeoutSeconds,token).ConfigureAwait(false);
+                        Emit(id,remote,name,"Uploading",0,expected,0,"");
                         byte[] buffer=new byte[Wire.BufferSize]; long lastReport=0;
                         while(received<expected)
                         {
@@ -221,31 +254,82 @@ namespace Udm10.ServerCore
                         try { if(File.Exists(temp)) File.Delete(temp); }
                         catch(Exception ex) { WriteLog("PART_CLEANUP_WARNING id="+id+" "+ex.Message); }
                     }
-                    lock(gate) { if(reserved) names.Remove(name); sessions.Remove(id); }
-                    slots.Release();
+                    lock(gate) { if(reserved) names.Remove(name); }
                     WriteLog("DISCONNECT id="+id+" peer="+remote);
                 }
             }
         }
-        public async Task StopAsync()
+        public Task StopAsync()
         {
-            if(shutdown==null) return;
-            shutdown.Cancel(); listener.Stop();
-            if(acceptTask!=null) { try { await acceptTask.ConfigureAwait(false); } catch(OperationCanceledException) { } }
-            Task[] pending; lock(gate) pending=sessions.Values.ToArray();
-            await Task.WhenAll(pending).ConfigureAwait(false);
-            WriteLog("SERVER_STOP");
-            lock(logGate) { if(logWriter!=null) { logWriter.Dispose(); logWriter=null; } }
-            if(folderLock!=null) { folderLock.Dispose(); folderLock=null; }
-            // Keep shutdown as a stopped marker. This instance cannot be restarted.
+            lock(lifecycleGate)
+            {
+                if(!started) return Task.CompletedTask;
+                if(stopTask==null)
+                {
+                    running=false;
+                    // Queue one shutdown worker; the lifecycle lock publishes its Task exactly once.
+                    stopTask=Task.Run(StopCoreAsync);
+                }
+                return stopTask;
+            }
+        }
+        private async Task StopCoreAsync()
+        {
+            try
+            {
+                try { shutdown.Cancel(); }
+                finally { listener.Stop(); }
+            }
+            finally
+            {
+                try
+                {
+                    try
+                    {
+                        if(acceptTask!=null) await acceptTask.ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        // No new workers after the accept loop exits. Await even if it faults.
+                        Task[] pending; lock(gate) pending=sessions.Values.ToArray();
+                        await Task.WhenAll(pending).ConfigureAwait(false);
+                    }
+                    WriteLog("SERVER_STOP");
+                }
+                finally { ReleaseResources(); }
+            }
+        }
+        private void ReleaseResources()
+        {
+            // Always attempt every release, even when an earlier Dispose throws.
+            try
+            {
+                lock(logGate)
+                {
+                    if(logWriter!=null) { try { logWriter.Dispose(); } finally { logWriter=null; } }
+                }
+            }
+            finally
+            {
+                try { if(folderLock!=null) { try { folderLock.Dispose(); } finally { folderLock=null; } } }
+                finally
+                {
+                    try { if(slots!=null) { try { slots.Dispose(); } finally { slots=null; } } }
+                    finally { if(shutdown!=null) { try { shutdown.Dispose(); } finally { shutdown=null; } } }
+                }
+            }
         }
         private void Emit(string id,string remote,string name,string state,long received,long total,double speed,string detail)
         {
             var handler=Changed;
             if(handler!=null)
             {
-                try { handler(new ServerEvent { Id=id,Remote=remote,Name=name,State=state,Received=received,Total=total,BytesPerSecond=speed,Detail=detail }); }
-                catch(Exception ex) { WriteLog("OBSERVER_ERROR "+ex.GetType().Name); }
+                // Observers run on the calling thread; they must not block waiting for StopAsync.
+                foreach(Action<ServerEvent> observer in handler.GetInvocationList())
+                {
+                    try { observer(new ServerEvent { Id=id,Remote=remote,Name=name,State=state,Received=received,Total=total,BytesPerSecond=speed,Detail=detail }); }
+                    catch(Exception ex) { WriteLog("OBSERVER_ERROR "+ex.GetType().Name); }
+                }
             }
         }
         private void WriteLog(string text)
@@ -257,7 +341,10 @@ namespace Udm10.ServerCore
                 catch(IOException) { line+=" [LOG_FILE_WRITE_FAILED]"; }
                 catch(ObjectDisposedException) { }
             }
-            var handler=Log; if(handler!=null) { try { handler(line); } catch { } }
+            var handler=Log;
+            if(handler!=null)
+                foreach(Action<string> observer in handler.GetInvocationList())
+                { try { observer(line); } catch { /* A failed observer cannot suppress other logs. */ } }
         }
     }
 }

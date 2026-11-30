@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -95,7 +96,7 @@ namespace Udm10.Tests
             run.StartedUtc=DateTime.UtcNow.ToString("o");
             ulong memory=0; try { GetPhysicallyInstalledSystemMemory(out memory); } catch { }
             run.Environment=Environment.OSVersion+"; CLR="+Environment.Version+"; x64="+Environment.Is64BitProcess+"; CPU="+Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER")+"; logicalCPUs="+Environment.ProcessorCount+"; installedRAM_KiB="+memory;
-            run.Scope="TCP integration on 127.0.0.1; TC_36 uses separate OS processes. No GUI/LAN acceptance is claimed. Performance is loopback, not real LAN bandwidth.";
+            run.Scope="TCP integration on 127.0.0.1; TC_36 uses separate OS processes. REG_TV1_01..06 cover server regression checks. No GUI/LAN acceptance is claimed. Performance is loopback, not real LAN bandwidth.";
             try { RunAll().GetAwaiter().GetResult(); }
             catch(Exception ex) { run.Records.Add(new TestRecord { Id="HARNESS",Name="Harness error",Stage="FAILED",Actual=ex.ToString() }); }
             Save();
@@ -326,6 +327,131 @@ namespace Udm10.Tests
             });
             await Test("TC_35","Lost final ACK is reported as UNKNOWN_RESULT",LostAck);
             await Test("TC_36","Separate Server and Client OS processes",SeparateProcess);
+            await RunServerRegressions();
+        }
+        // TV1: adapted regression cases from TV4's separate harness; preserve TC_09..TC_36.
+        // REG_TV1_* records go to JSON/CSV/text without changing the original Excel row mapping.
+        private static async Task RunServerRegressions()
+        {
+            await Test("REG_TV1_01","Invalid start and failed bind release resources",async ()=>
+            {
+                string root=Path.Combine(Path.GetTempPath(),"UDM10-START-"+Guid.NewGuid().ToString("N"));
+                var server=new ServerEngine(); var blocker=new TcpListener(IPAddress.Loopback,0);
+                try
+                {
+                    bool invalid=false;
+                    try { server.Start(null); } catch(ArgumentNullException ex) { invalid=ex.ParamName=="config"; }
+                    Assert(invalid,"Expected ArgumentNullException(config).");
+                    await server.StopAsync();
+                    blocker.ExclusiveAddressUse=true;
+                    blocker.Start(); int port=((IPEndPoint)blocker.LocalEndpoint).Port;
+                    bool rejected=false;
+                    try { server.Start(new ServerOptions{Folder=root,Address="127.0.0.1",Port=port}); }
+                    catch(SocketException) { rejected=true; }
+                    Assert(rejected && !server.IsRunning,"Occupied port did not fail cleanly.");
+                    blocker.Stop();
+                    server.Start(new ServerOptions{Folder=root,Address="127.0.0.1",Port=0});
+                    await new UploadClientService().ProbeAsync(new ClientOptions{Port=server.BoundPort,TimeoutSeconds=5},CancellationToken.None);
+                    await server.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert(!server.IsRunning,"Server still marked running.");
+                    bool restartRejected=false;
+                    try { server.Start(new ServerOptions{Folder=root,Port=0}); } catch(InvalidOperationException) { restartRejected=true; }
+                    Assert(restartRejected,"A stopped instance must not restart.");
+                }
+                finally { blocker.Stop(); await server.StopAsync(); try { Directory.Delete(root,true); } catch { } }
+            });
+            await Case("REG_TV1_02","Concurrent stop shares one task and releases folder",async f=>
+            {
+                int stopLogs=0;
+                f.Server.Log+=line=>{ if(line.Contains(" | SERVER_STOP")) Interlocked.Increment(ref stopLogs); };
+                using(var hold=await Raw(f,"stop-regression.bin",10000))
+                {
+                    byte[] partial=new byte[10];
+                    await Wire.WriteBytes(hold.Client,partial,0,partial.Length,5,CancellationToken.None);
+                    // StartNew preserves the inner Task identity; Task.Run would unwrap it.
+                    Task<Task>[] callers=Enumerable.Range(0,8).Select(i=>Task.Factory.StartNew(
+                        ()=>f.Server.StopAsync(),CancellationToken.None,TaskCreationOptions.None,TaskScheduler.Default)).ToArray();
+                    Task[] stops=await Task.WhenAll(callers);
+                    Assert(stops.All(t=>ReferenceEquals(t,stops[0])),"Stop callers received different tasks.");
+                    await Task.WhenAll(stops).WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert(ReferenceEquals(stops[0],f.Server.StopAsync()),"Repeated stop changed the task.");
+                }
+                Assert(!f.Server.IsRunning && f.Server.ActiveCount==0,"Stop left active sessions.");
+                Assert(stopLogs==1,"SERVER_STOP should be logged exactly once.");
+                Assert(!System.IO.File.Exists(Path.Combine(f.Destination,"stop-regression.bin")),"Partial file committed.");
+                Assert(Directory.GetFiles(Path.Combine(f.Destination,".udm10-incoming"),"*.part").Length==0,"Part leaked.");
+                var replacement=new ServerEngine();
+                try
+                {
+                    replacement.Start(new ServerOptions{Folder=f.Destination,Address="127.0.0.1",Port=0});
+                    await new UploadClientService().ProbeAsync(new ClientOptions{Port=replacement.BoundPort,TimeoutSeconds=5},CancellationToken.None);
+                }
+                finally { await replacement.StopAsync(); }
+            },timeout:10);
+            await Case("REG_TV1_03","Observer isolation and empty-file server progress",async f=>
+            {
+                var events=new ConcurrentQueue<ServerEvent>(); var logs=new ConcurrentQueue<string>();
+                f.Server.Changed+=e=>throw new InvalidOperationException("Intentional test observer failure");
+                f.Server.Changed+=e=>events.Enqueue(e);
+                f.Server.Log+=line=>throw new InvalidOperationException("Intentional test log observer failure");
+                f.Server.Log+=line=>logs.Enqueue(line);
+                var result=await Upload(f,f.File("observer-empty.bin",0));
+                await WaitFor(()=>f.Server.ActiveCount==0);
+                var items=events.Where(e=>e.Name=="observer-empty.bin").ToArray();
+                Assert(items.Length==2 && items[0].State=="Uploading" && items[1].State=="Completed","Empty upload should publish Uploading then Completed once.");
+                Assert(items.All(e=>e.Received==0 && e.Total==0) && items[0].Id==items[1].Id,"Invalid empty-file progress.");
+                Assert(logs.Any(x=>x.Contains("OBSERVER_ERROR")) && logs.Any(x=>x.Contains("UPLOAD_COMMIT")),"An observer suppressed log delivery.");
+                Assert(result.Bytes==0 && Hash(Path.Combine(f.Destination,"observer-empty.bin"))==result.Sha256,"Empty file/hash mismatch.");
+                await new UploadClientService().ProbeAsync(f.Client,CancellationToken.None);
+            });
+            await Case("REG_TV1_04","One broken client does not affect another",async f=>
+            {
+                byte[] data=Encoding.UTF8.GetBytes("surviving client");
+                using(var survivor=await Raw(f,"survivor.bin",data.Length))
+                {
+                    using(var broken=await Raw(f,"broken-other.bin",10000))
+                    { await Wire.WriteBytes(broken.Client,new byte[1],0,1,5,CancellationToken.None); }
+                    await Wire.WriteBytes(survivor.Client,data,0,data.Length,5,CancellationToken.None);
+                    string digest=FileRules.Hex(SHA256.HashData(data));
+                    await Wire.WriteMessage(survivor.Client,new Message{Type="END",Id=survivor.Ready.Id,Sha256=digest},5,CancellationToken.None);
+                    Message answer=await Wire.ReadMessage(survivor.Client,5,CancellationToken.None);
+                    Assert(answer.Type=="COMPLETE" && answer.Sha256==digest,"Surviving session failed.");
+                    Assert(Hash(Path.Combine(f.Destination,"survivor.bin"))==digest,"Survivor data corrupted.");
+                }
+                await WaitFor(()=>f.Server.ActiveCount==0);
+                Assert(!System.IO.File.Exists(Path.Combine(f.Destination,"broken-other.bin")),"Broken file was committed.");
+                Assert(Directory.GetFiles(Path.Combine(f.Destination,".udm10-incoming"),"*.part").Length==0,"Part leaked.");
+                await new UploadClientService().ProbeAsync(f.Client,CancellationToken.None);
+            },timeout:5);
+            await Case("REG_TV1_05","Commit failure preserves externally created destination",async f=>
+            {
+                byte[] data=Encoding.UTF8.GetBytes("new data"); string path=Path.Combine(f.Destination,"occupied.bin");
+                using(var raw=await Raw(f,"occupied.bin",data.Length))
+                {
+                    System.IO.File.WriteAllText(path,"external content");
+                    await Wire.WriteBytes(raw.Client,data,0,data.Length,5,CancellationToken.None);
+                    await Wire.WriteMessage(raw.Client,new Message{Type="END",Id=raw.Ready.Id,Sha256=FileRules.Hex(SHA256.HashData(data))},5,CancellationToken.None);
+                    Message answer=await Wire.ReadMessage(raw.Client,5,CancellationToken.None);
+                    Assert(answer.Type=="ERROR" && answer.Code=="IO_ERROR","Expected IO_ERROR on final rename.");
+                }
+                await WaitFor(()=>f.Server.ActiveCount==0);
+                Assert(System.IO.File.ReadAllText(path)=="external content","External file overwritten.");
+                Assert(Directory.GetFiles(Path.Combine(f.Destination,".udm10-incoming"),"*.part").Length==0,"Part leaked after IO error.");
+                await new UploadClientService().ProbeAsync(f.Client,CancellationToken.None);
+            });
+            await Case("REG_TV1_06","Invalid END ID rejected and server recovers",async f=>
+            {
+                using(var raw=await Raw(f,"wrong-end.bin",0))
+                {
+                    await Wire.WriteMessage(raw.Client,new Message{Type="END",Id="wrong-id",Sha256=FileRules.Hex(SHA256.HashData(Array.Empty<byte>()))},5,CancellationToken.None);
+                    Message answer=await Wire.ReadMessage(raw.Client,5,CancellationToken.None);
+                    Assert(answer.Type=="ERROR" && answer.Code=="BAD_END","Invalid END accepted.");
+                }
+                await WaitFor(()=>f.Server.ActiveCount==0);
+                Assert(!System.IO.File.Exists(Path.Combine(f.Destination,"wrong-end.bin")),"Invalid END committed.");
+                Assert(Directory.GetFiles(Path.Combine(f.Destination,".udm10-incoming"),"*.part").Length==0,"Part leaked after BAD_END.");
+                await Upload(f,f.File("after-end-error.bin",32));
+            });
         }
         private static async Task<bool> ExpectBusy(Fixture f,string path)
         { try { await Upload(f,path); return false; } catch(UploadException ex) { return ex.Code=="BUSY"; } }
