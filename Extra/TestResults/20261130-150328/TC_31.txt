@@ -1,0 +1,3 @@
+﻿PASSED | Performance level 1: one client / six 1 MiB files
+Microsoft Windows NT 10.0.26300.0; CLR=10.0.12; x64=True; CPU=Intel64 Family 6 Model 140 Stepping 1, GenuineIntel; logicalCPUs=8; installedRAM_KiB=20971520
+Loopback; clients=1; files=6; bytes=6291456; seconds=0.027; MiB/s=225.30; errors=0; processWorkingSet=54415360. This is not a LAN benchmark.

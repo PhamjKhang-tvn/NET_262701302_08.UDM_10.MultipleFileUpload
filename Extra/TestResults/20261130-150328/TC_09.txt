@@ -1,0 +1,3 @@
+﻿PASSED | Binary transfer and SHA-256
+Microsoft Windows NT 10.0.26300.0; CLR=10.0.12; x64=True; CPU=Intel64 Family 6 Model 140 Stepping 1, GenuineIntel; logicalCPUs=8; installedRAM_KiB=20971520
+1 MiB transferred; SHA-256=8176766280317635d0e138edb6ec23926fdfc42bd0b2dff5e65507d5bc2660ac
