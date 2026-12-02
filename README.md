@@ -25,7 +25,7 @@
 | TV5 | Phạm Nguyễn Quốc Khánh | Hàng đợi upload tuần tự, trạng thái từng file, tiến trình, tốc độ và xử lý lỗi file. |
 | TV6 | Khiếu Hữu Trung Kiên | GUI và log Server, đối chiếu file, tổng hợp kiểm thử và đo hiệu năng. |
 
-Chi tiết: [Bảng phân công](Extra/BangPhanCong_2.xlsx) và [tài liệu công việc TV1–TV6](Extra/Team/).
+Chi tiết: [Bảng phân công hoàn tất (48/48 công việc)](Extra/BangPhanCong_HoanTat.xlsx) và [tài liệu công việc TV1–TV6](Extra/Team/).
 
 ## 2. Chức năng và phạm vi
 
@@ -124,7 +124,7 @@ Giải nén toàn bộ source, mở thư mục gốc chứa `UDM10.sln`, sau đ�
 | Script | Chức năng |
 | --- | --- |
 | [`04_BUILD_ONLY.cmd`](04_BUILD_ONLY.cmd) | Build toàn bộ 6 project và tạo log build. |
-| [`03_CREATE_DEMO_FILES.cmd`](03_CREATE_DEMO_FILES.cmd) | Tạo file mẫu giả lập và danh sách SHA-256 trong Documents, mở thư mục dữ liệu. |
+| [`03_CREATE_DEMO_FILES.cmd`](03_CREATE_DEMO_FILES.cmd) | Tạo 4 file mẫu giả lập và `sha256.csv` trong Documents (không băm chính file manifest), mở thư mục dữ liệu. |
 | [`01_BUILD_AND_RUN.cmd`](01_BUILD_AND_RUN.cmd) | Build rồi mở hai cửa sổ Server và Client riêng biệt. |
 | [`02_RUN_TESTS.cmd`](02_RUN_TESTS.cmd) | Build, chạy test tự động, xuất log/CSV/JSON và cập nhật workbook kiểm thử nếu import thành công. |
 
@@ -178,22 +178,52 @@ Start-Process .\Code\Client\bin\Debug\net10.0-windows\Udm10.Client.exe
 3. Nếu Windows Firewall chặn, chỉ cho phép TCP port của Server trên mạng Private tin cậy; không tắt firewall hoặc mở port ra Internet.
 4. Trên máy Client, nhập IPv4 LAN thật của máy Server và cùng port, kiểm tra kết nối rồi tải file.
 
-Nếu không kết nối được, kiểm tra Server đã bật chưa, địa chỉ IPv4, port, firewall và khả năng giao tiếp giữa hai máy. Hướng dẫn LAN là quy trình vận hành; chưa có kết quả nghiệm thu LAN trong log tự động được công bố bên dưới.
+Nếu không kết nối được, kiểm tra Server đã bật chưa, địa chỉ IPv4, port, firewall và khả năng giao tiếp giữa hai máy. Có thể dùng `Test-NetConnection <IPv4_Server> -Port 5000` trên máy Client. TC_07 đã được kiểm thử trên hai máy Windows vật lý qua Wi-Fi LAN ngày 02/12/2026; xem mục 7.
 
 ## 7. Kiểm thử và kết quả
 
 Chạy `02_RUN_TESTS.cmd` để thực thi bộ kiểm thử tự động. Kết quả được lưu theo từng lần chạy trong `Extra/TestResults/<yyyyMMdd-HHmmss>/`, gồm `results.csv`, `results.json`, `environment.txt` và các file log/test chi tiết. Workbook [UDM10_Test_Cases.xlsx](Extra/TestCases/UDM10_Test_Cases.xlsx) tổng hợp cả ca tự động và ca thủ công.
 
-**Kết quả có minh chứng trong repository, lần chạy ngày 30/11/2026 (`20261130-150328`):**
+**Kết quả tổng hợp đến ngày 02/12/2026:** Bộ tự động lấy theo log ngày 30/11/2026 (`20261130-150328`); bộ thủ công lấy theo workbook và minh chứng GUI/LAN ngày 01–02/12/2026.
 
 | Nhóm ca kiểm thử | Số ca | Kết quả |
 | --- | ---: | --- |
 | `TC_09`–`TC_36`: kiểm thử tự động | 28 | 28 PASSED |
 | `REG_TV1_01`–`REG_TV1_06`: kiểm thử hồi quy Server | 6 | 6 PASSED |
-| `TC_01`–`TC_08`: kiểm thử thủ công GUI/LAN | 8 | NOT TEST YET trong workbook của bản nguồn này |
-| **Tổng** | **42** | **34 PASSED, 8 chưa có kết quả** |
+| `TC_01`–`TC_06`, `TC_08`: kiểm thử thủ công GUI | 7 | 7 PASSED |
+| `TC_07`: hai máy thật qua LAN | 1 | 1 PASSED (3/3 lần) |
+| **Tổng** | **42** | **42 PASSED, 0 FAILED, 0 NOT TEST YET (100%)** |
 
 Các nhóm kiểm thử tự động bao gồm truyền file nhị phân/rỗng/Unicode, tên trùng, lỗi hàng đợi, input sai, mất kết nối, timeout, SHA-256, nhiều Client, giới hạn phiên, dừng Server và dọn file tạm. `TC_36` xác nhận truyền TCP giữa hai tiến trình hệ điều hành riêng biệt và SHA-256 nguồn/đích khớp.
+
+### Kiểm thử thủ công GUI/LAN
+
+| Mã | Nội dung | Kết quả workbook |
+| --- | --- | --- |
+| TC_01 | Kéo thả một file, trạng thái Waiting trước khi gửi | PASSED (3/3) |
+| TC_02 | Kéo thả nhiều file, bỏ qua thư mục và đường dẫn trùng | PASSED (3/3) |
+| TC_03 | Kiểm tra IPv4, port, timeout và kết nối | PASSED (3/3) |
+| TC_04 | Upload tuần tự, trạng thái và tiến trình riêng | PASSED (3/3) |
+| TC_05 | Giao diện phản hồi và hủy lượt tải | PASSED (3/3) |
+| TC_06 | Bật/dừng Server, cấu hình, trạng thái và log | PASSED (3/3) |
+| TC_07 | Truyền file giữa hai máy thật qua Wi-Fi LAN | PASSED (3/3) |
+| TC_08 | Cô lập lỗi khi một trong hai Client ngắt kết nối | PASSED (3/3) |
+
+**TC_07 — nghiệm thu LAN ngày 02/12/2026 (UTC+7).**
+
+| Tham số | Máy A — Server | Máy B — Client |
+| --- | --- | --- |
+| IPv4 trong lần thử | `192.168.110.238` | `192.168.110.239` |
+| Hệ điều hành | Windows 11 Home Single Language x64, 10.0.26300 | Windows 11 Home Single Language x64, 10.0.26200 |
+| CPU | Intel Core i7-1165G7, 4 nhân / 8 luồng | Intel Core i5-13420H, 8 nhân / 12 luồng |
+| RAM | 19,77 GiB | 15,73 GiB |
+| .NET SDK | 10.0.401 | 10.0.401 |
+
+Hai máy kết nối Wi-Fi LAN; Server nghe TCP port 5000, timeout 30 giây, tối đa 3 phiên; Firewall được giữ bật theo hồ sơ kiểm thử. Các địa chỉ IPv4 trên chỉ là cấu hình của lần thử, không phải IP cố định của sản phẩm.
+
+Dữ liệu gồm `01_readme.txt` (54 B), `02_empty.bin` (0 B), `03_small.bin` (1 MiB), `04_large.bin` (32 MiB). Workbook ghi nhận 3/3 lần thành công, tổng 12 lượt truyền file; SHA-256 nguồn/đích trùng khớp. Sáu ảnh trong sheet `TC_07` minh họa kết nối TCP thành công (`TcpTestSucceeded : True`), Client hoàn tất 4/4 file, Server nhận từ IPv4 của máy Client và ghi `UPLOAD_COMMIT`, thư mục đích và SHA-256 của cả bốn file ở hai phía. Đây là kiểm thử chức năng LAN, không phải benchmark LAN.
+
+Minh chứng: [workbook kiểm thử, sheet TC_07](Extra/TestCases/UDM10_Test_Cases.xlsx) · [cấu hình Server](Extra/TestResults/TC_07_LAN/environmentSever.txt) · [cấu hình Client](Extra/TestResults/TC_07_LAN/environmentClient.txt) · [thư mục minh chứng LAN](Extra/TestResults/TC_07_LAN/). Gói nguồn lưu 3 file mẫu nhận được; file 32 MiB được thể hiện trong ảnh và bảng SHA-256, không có bản nhị phân đính kèm. Kết quả ba lần là số liệu ghi trong workbook.
 
 ### Đo hiệu năng (TCP loopback)
 
@@ -231,15 +261,16 @@ NET_262701302_08.UDM_10.MultipleFileUpload/
 │   ├── UiCommon/         # Thành phần giao diện dùng chung
 │   ├── BuildInfo.cs
 │   └── app.manifest
-├── DOCX/                 # Tài liệu Word, vị trí báo cáo nhóm
+├── DOCX/                 # NET08_UDM10_BaoCao.docx và báo cáo thành viên
 ├── PPTX/                 # Vị trí slide thuyết trình
 ├── Extra/
 │   ├── BangPhanCong_1.xlsx
-│   ├── BangPhanCong_2.xlsx
+│   ├── BangPhanCong_2.xlsx    # Bản phân công ban đầu
+│   ├── BangPhanCong_HoanTat.xlsx # Bản cập nhật chính thức
 │   ├── Guides/           # Giao thức, demo, migration, checklist
 │   ├── Team/             # Công việc và tài liệu của TV1–TV6
 │   ├── TestCases/        # Workbook kiểm thử
-│   └── TestResults/      # Minh chứng kết quả kiểm thử được lưu
+│   └── TestResults/      # Log tự động và minh chứng TC_07_LAN/
 ├── Tools/                # PowerShell hỗ trợ build, test, demo, đóng gói
 ├── UDM10.sln
 ├── global.json
@@ -258,12 +289,14 @@ NET_262701302_08.UDM_10.MultipleFileUpload/
 - Không có xác thực người dùng hoặc mã hóa TLS. SHA-256 dùng để đối chiếu tính toàn vẹn dữ liệu, không thay thế mã hóa hay xác thực; chỉ sử dụng trong môi trường LAN tin cậy với file mẫu không nhạy cảm.
 - Mỗi Client chỉ gửi một file tại một thời điểm; tốc độ hiển thị là tốc độ trung bình.
 - Khi mất xác nhận cuối (`UNKNOWN_RESULT`), cần kiểm tra Server thủ công; chưa có cơ chế đối soát/idempotency tự động. File trùng tên luôn bị từ chối thay vì ghi đè.
-- Kết quả GUI/LAN cần được nghiệm thu riêng; không xem test tự động là bằng chứng cho toàn bộ thao tác giao diện.
+- Đã nghiệm thu GUI/LAN riêng theo workbook (8/8 ca thủ công PASSED); chưa đo hiệu năng có hệ thống trên LAN. Kết quả loopback không đại diện cho băng thông LAN hoặc Internet.
 
 Hướng phát triển có thể xem xét sau khi hoàn thành phạm vi học phần: TLS, xác thực, cơ chế đối soát kết quả upload và kiểm thử hiệu năng trên LAN với các cấu hình tải khác nhau.
 
 ## 10. Tài liệu và tham khảo
 
+- [Báo cáo tổng hợp nhóm](DOCX/NET08_UDM10_BaoCao.docx)
+- [Bảng phân công hoàn tất](Extra/BangPhanCong_HoanTat.xlsx)
 - [Đặc tả giao thức UDM10 v1](Extra/Guides/PROTOCOL.md)
 - [Kịch bản demo nhóm](Extra/Guides/DEMO_SCRIPT.md)
 - [Ghi chú migration .NET 10](Extra/Guides/NET10_MIGRATION.md)
