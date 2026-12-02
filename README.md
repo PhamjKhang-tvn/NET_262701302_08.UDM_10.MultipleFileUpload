@@ -264,8 +264,6 @@ NET_262701302_08.UDM_10.MultipleFileUpload/
 ├── DOCX/                 # NET08_UDM10_BaoCao.docx và báo cáo thành viên
 ├── PPTX/                 # Vị trí slide thuyết trình
 ├── Extra/
-│   ├── BangPhanCong_1.xlsx
-│   ├── BangPhanCong_2.xlsx    # Bản phân công ban đầu
 │   ├── BangPhanCong_HoanTat.xlsx # Bản cập nhật chính thức
 │   ├── Guides/           # Giao thức, demo, migration, checklist
 │   ├── Team/             # Công việc và tài liệu của TV1–TV6
