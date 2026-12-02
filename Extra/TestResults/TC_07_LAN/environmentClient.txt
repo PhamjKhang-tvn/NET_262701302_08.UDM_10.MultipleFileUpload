@@ -1,0 +1,34 @@
+PS C:\Users\khanh\Documents\UDM10_Demo_20261202-144723> Get-ChildItem -File *.txt,*.bin |
+>>     Get-FileHash -Algorithm SHA256 |
+>>     Export-Csv "$env:USERPROFILE\Desktop\TC07_L1_Source_SHA256.csv" -NoTypeInformation
+PS C:\Users\khanh\Documents\UDM10_Demo_20261202-144723> hostname
+LAPTOP-3BHPF2DB
+PS C:\Users\khanh\Documents\UDM10_Demo_20261202-144723> Get-CimInstance Win32_OperatingSystem |
+>>     Select-Object Caption, Version, OSArchitecture
+
+Caption                                   Version    OSArchitecture
+-------                                   -------    --------------
+Microsoft Windows 11 Home Single Language 10.0.26200 64-bit
+
+
+PS C:\Users\khanh\Documents\UDM10_Demo_20261202-144723> Get-CimInstance Win32_Processor |
+>>     Select-Object Name, NumberOfCores, NumberOfLogicalProcessors
+
+Name                                 NumberOfCores NumberOfLogicalProcessors
+----                                 ------------- -------------------------
+13th Gen Intel(R) Core(TM) i5-13420H             8                        12
+
+
+PS C:\Users\khanh\Documents\UDM10_Demo_20261202-144723> Get-CimInstance Win32_ComputerSystem |
+>>     Select-Object @{Name="RAM_GiB";Expression={[math]::Round($_.TotalPhysicalMemory / 1GB,2)}}
+
+RAM_GiB
+-------
+  15.73
+
+
+PS C:\Users\khanh\Documents\UDM10_Demo_20261202-144723> dotnet --version
+10.0.401
+PS C:\Users\khanh\Documents\UDM10_Demo_20261202-144723> Get-Date -Format "yyyy-MM-dd HH:mm:ss zzz"
+2026-12-02 15:03:54 +07:00
+PS C:\Users\khanh\Documents\UDM10_Demo_20261202-144723>

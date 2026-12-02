@@ -1,0 +1,33 @@
+Windows PowerShell 5.1
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+PS F:\UTH-048206008106\Nam3HK1\Block1> hostname
+HP
+PS F:\UTH-048206008106\Nam3HK1\Block1> Get-CimInstance Win32_OperatingSystem |
+>>     Select-Object Caption, Version, OSArchitecture
+
+Caption                                   Version    OSArchitecture
+-------                                   -------    --------------
+Microsoft Windows 11 Home Single Language 10.0.26300 64-bit
+
+
+PS F:\UTH-048206008106\Nam3HK1\Block1> Get-CimInstance Win32_Processor |
+>>     Select-Object Name, NumberOfCores, NumberOfLogicalProcessors
+
+Name                                           NumberOfCores NumberOfLogicalProcessors
+----                                           ------------- -------------------------
+11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz             4                         8
+
+
+PS F:\UTH-048206008106\Nam3HK1\Block1> Get-CimInstance Win32_ComputerSystem |
+>>     Select-Object @{Name="RAM_GiB";Expression={[math]::Round($_.TotalPhysicalMemory / 1GB,2)}}
+
+RAM_GiB
+-------
+  19.77
+
+
+PS F:\UTH-048206008106\Nam3HK1\Block1> dotnet --version
+10.0.401
+PS F:\UTH-048206008106\Nam3HK1\Block1> Get-Date -Format "yyyy-MM-dd HH:mm:ss zzz"
+2026-12-02 15:03:39 +07:00
