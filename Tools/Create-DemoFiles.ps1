@@ -15,6 +15,10 @@ try {
     }
 }
 finally { $rng.Dispose() }
-Get-ChildItem $Folder -File | ForEach-Object { Get-FileHash $_.FullName -Algorithm SHA256 } | Export-Csv (Join-Path $Folder 'sha256.csv') -NoTypeInformation -Encoding UTF8
+# Compute hashes before opening the CSV; never include the manifest itself.
+$hashes = @(Get-ChildItem -LiteralPath $Folder -File |
+    Where-Object { $_.Name -ne 'sha256.csv' } |
+    ForEach-Object { Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256 })
+$hashes | Export-Csv (Join-Path $Folder 'sha256.csv') -NoTypeInformation -Encoding UTF8
 Write-Host ('Created demo data: '+$Folder) -ForegroundColor Green
 Start-Process explorer.exe -ArgumentList ('"'+$Folder+'"')
